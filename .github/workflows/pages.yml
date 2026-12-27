@@ -25,9 +25,16 @@ jobs:
           node-version: '22'
       - run: npm test
       - run: npm run build
-      - uses: actions/upload-pages-artifact@v3
+      # Avoid the official composite action's Bash step on Windows: the
+      # runner resolves bash.exe to WSL instead of Git Bash.
+      - name: Create Pages artifact (native tar)
+        run: node -e "const {spawnSync}=require('node:child_process');const p=require('node:path');const r=spawnSync('tar',['-cf',p.join(process.env.RUNNER_TEMP,'artifact.tar'),'-C','dist','.'],{stdio:'inherit'});if(r.error)throw r.error;process.exit(r.status??1)"
+      - uses: actions/upload-artifact@v4
         with:
-          path: dist
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          if-no-files-found: error
+          retention-days: 1
   deploy:
     if: github.ref == 'refs/heads/main'
     needs: build
