@@ -112,3 +112,18 @@ test('power uses the advertised API version and persists it with inventory',asyn
  await probe.power(true);
  assert.equal(calls.find(x=>x.method==='setPowerStatus').version,'1.2');
 });
+
+import {visibleChannels,channelNumber} from '../public/channels.mjs';
+test('terrestrial main list prefers primary services and preserves actual URIs',()=>{
+ const ch=(dispNum,title)=>({dispNum,title,uri:'tv:isdbt?service='+dispNum});
+ const entries=[ch('032','RCC2'),ch('011','NHK総合1'),ch('012','NHK総合2'),ch('０２１','Ｅテレ1'),ch('022','Eテレ2'),ch('101','10局'),ch('不明','局')];
+ const main=visibleChannels(entries,'tv:isdbt');
+ assert.deepEqual(main.map(x=>x.dispNum),['011','０２１','032','101','不明']);
+ assert.deepEqual(main.map(x=>channelNumber(x,'tv:isdbt',true)),['1','2','3','10','不明']);
+ assert.equal(main[0],entries[1]);
+ assert.equal(visibleChannels(entries,'tv:isdbt',{mainOnly:false}).length,entries.length);
+ assert.deepEqual(visibleChannels(entries,'tv:isdbt',{query:'０１２'}).map(x=>x.dispNum),['012']);
+ assert.deepEqual(visibleChannels(entries,'tv:isdbt',{query:'eテレ'}).map(x=>x.dispNum),['０２１','022']);
+ assert.equal(visibleChannels(entries,'tv:isdbbs').length,entries.length);
+ assert.equal(channelNumber(entries[0],'tv:isdbbs',true),'032');
+});
