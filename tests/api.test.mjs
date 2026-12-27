@@ -48,3 +48,41 @@ test('diagnostic captures browser failure while masking PSK',async()=>{
  const r=await c.rpc('system','getSystemInformation');
  assert.equal(r.error_detail,'Failed to fetch [REDACTED]');
 });
+
+import {makeProfile,normalizeProfile,inventoryFrom,restoreInventory,loadProfile,saveProfile,eraseProfile} from '../public/storage.mjs';
+test('profile saves only opt-in PSK and approved inventory fields',()=>{
+ const report={finished_at:'2026-12-27T00:00:00Z',requests:[{secret:'never store'}],device:{mac:'never store'},services:{avContent:{methods:[{name:'setPlayContent',version:'1.2',signature:['private data']},{name:'getContentList',version:'1.0'}]}},ircc_codes:[{name:'Tv',value:'AAAA==',extra:'discard'}],applications:[{title:'YouTube',uri:'mock:youtube',secret:'discard'}],channels:{'tv:isdbt':{status:'complete',entries:[{uri:URI,title:'NHK',dispNum:1,programTitle:'private viewing history'}]}}};
+ const inv=inventoryFrom(report);
+ assert.equal(inv.channels['tv:isdbt'].entries[0].dispNum,'1');
+ assert.equal(inv.services.avContent.methods.length,1);
+ assert.equal(inv.applications.length,1);
+ assert.equal(inv.ircc_codes.length,1);
+ assert.equal(JSON.stringify(inv).includes('private'),false);
+ assert.equal(JSON.stringify(inv).includes('discard'),false);
+ const p=makeProfile({ip:'192.168.1.10',psk:PSK,rememberPSK:false,inventory:inv});
+ assert.equal(p.psk,'');assert.equal(p.rememberPSK,false);assert.ok(!JSON.stringify(p).includes(PSK));
+ assert.equal(makeProfile({...p,psk:PSK,rememberPSK:true}).psk,PSK);
+ assert.equal(normalizeProfile({...p,version:999}),null);
+ assert.throws(()=>makeProfile({ip:'8.8.8.8',psk:PSK,rememberPSK:true}));
+});
+test('restore cached inventory permits explicit operation without automatic calls', async()=>{
+ const {probe,calls}=fake();
+ const inv=inventoryFrom({applications:[{title:'YouTube',uri:'mock:youtube'}],channels:{'tv:isdbt':{entries:[{uri:URI,title:'NHK',dispNum:'1'}],status:'complete'}},ircc_codes:[{name:'Tv',value:'AAAA=='}]});
+ assert.equal(restoreInventory(probe,inv),true);assert.equal(probe.r.mode,'cached_inventory');
+ assert.equal(probe.r.summary.requests_ok,0);assert.equal(calls.length,0);
+ await probe.tune(URI);assert.equal(calls.filter(x=>x.method==='setPlayContent').length,1);
+});
+// Small IndexedDB-shaped test double exercising each transaction lifecycle.
+function mockIndexedDB(){
+ let value;
+ return {open(){const request={result:{objectStoreNames:{contains:()=>true},close(){},transaction(){const tx={objectStore(){return {put(v){return complete(structuredClone(value=v));},get(){return complete(structuredClone(value));},delete(){value=undefined;return complete(undefined);}};}};function complete(output){const r={result:output};queueMicrotask(()=>{r.onsuccess?.();tx.oncomplete?.();});return r;}return tx;}}};queueMicrotask(()=>request.onsuccess?.());return request;}};
+}
+test('save, load, revoke PSK and erase profile through DB transactions',async()=>{
+ const db=mockIndexedDB();
+ assert.equal(await loadProfile(db),null);
+ const p=makeProfile({ip:'192.168.1.10',psk:PSK,rememberPSK:true,inventory:null});
+ await saveProfile(p,db);assert.deepEqual(await loadProfile(db),p);
+ await saveProfile({...p,rememberPSK:false},db);const restored=await loadProfile(db);
+ assert.equal(restored.psk,'');assert.equal(restored.ip,p.ip);
+ await eraseProfile(db);assert.equal(await loadProfile(db),null);
+});

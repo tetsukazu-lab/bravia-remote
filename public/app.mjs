@@ -1,22 +1,37 @@
-import {Bravia,Probe} from './api.mjs';
+import {Bravia,Probe,privateIP} from './api.mjs';
+import {makeProfile,loadProfile,saveProfile,eraseProfile,inventoryFrom,restoreInventory} from './storage.mjs';
 const $=id=>document.getElementById(id);
 let probe=null, controller=null, busy=false, band='', installEvent=null, operationEpoch=0;
+let stored=null, storageUnavailable=false;
+const storageStatus=s=>$('storage-status').textContent=s;
+const sameIP=() => stored?.ip===$('ip').value.trim();
 const fmt={ 'tv:isdbt':'地上波','tv:isdbbs':'BS','tv:isdbcs':'CS'};
 const keys=[['音量＋','VolumeUp'],['消音','Mute'],['音量－','VolumeDown'],['チャンネル＋','ChannelUp'],['上','Up'],['チャンネル－','ChannelDown'],['左','Left'],['決定','Confirm'],['右','Right'],['戻る','Return'],['下','Down'],['ホーム','Home'],['番組表','GGuide'],['地上波','Tv'],['入力切替','Input']];
 const status=s=>$('status').textContent=s;
 function button(label,fn){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.operation='';b.addEventListener('click',fn);return b;}
 function available(name){return probe?.r.ircc_codes.some(k=>k.name.toLowerCase()===name.toLowerCase());}
 function setEnabled(){
- const connected=!!probe&&!probe.c.signal?.aborted&&probe.r.requests.some(r=>r.ok);
+ const connected=!!probe&&!probe.c.signal?.aborted&&(probe.r.mode==='cached_inventory'||probe.r.requests.some(r=>r.ok));
  $('enable').disabled=!connected||busy;if(!connected)$('enable').checked=false;
  const active=connected&&!busy&&$('enable').checked;
  for(const b of document.querySelectorAll('[data-operation]'))b.disabled=!active||b.dataset.unavailable==='true';
  $('quick').disabled=busy;$('connect').querySelector('[type=submit]').disabled=busy;$('cancel').disabled=!controller||!busy;
- $('ip').disabled=busy;$('psk').disabled=busy;
+ $('ip').disabled=busy;$('psk').disabled=busy;$('remember').disabled=busy||storageUnavailable;
+ $('save').disabled=busy||storageUnavailable;$('erase').disabled=busy||storageUnavailable;
+ $('use-cache').disabled=busy||!sameIP()||!stored?.inventory||!$('psk').value;
  $('export').disabled=!probe||busy;
 }
 function invalidate(){operationEpoch++;probe=null;$('enable').checked=false;render();status('接続設定が変更されました。再度接続してください。');}
 $('ip').addEventListener('input',invalidate);$('psk').addEventListener('input',invalidate);
+async function persist(report=null){
+ if(storageUnavailable)return;
+ try {
+   const previous=sameIP()?stored?.inventory:null;
+   const inventory=inventoryFrom(report)??previous;
+   const profile=makeProfile({ip:$('ip').value,psk:$('psk').value,rememberPSK:$('remember').checked,inventory});
+   stored=await saveProfile(profile);storageStatus('この端末に設定'+(stored.inventory?'・一覧':'')+'を保存しました。'+(stored.rememberPSK?'PSK保存済み。':'PSKは保存していません。'));
+ }catch(e){storageStatus('設定を保存できませんでした。'+e.message);}
+}
 function show(which){
  for(const t of ['remote','probe']){$('tab-'+t).setAttribute('aria-selected',String(t===which));$('panel-'+t).hidden=t!==which;}
 }
@@ -30,11 +45,28 @@ async function connect(full){
  $('enable').checked=false;probe=null;controller=new AbortController();busy=true;band='';$('log').textContent='';render();
  try{
    const c=new Bravia($('ip').value,$('psk').value,{signal:controller.signal,onRequest:log});
-   probe=new Probe(c,{onProgress:status});const r=await probe.run({full});
+   probe=new Probe(c,{onProgress:status});await persist();const r=await probe.run({full});
+   await persist(r);
    status(r.warnings.length?r.warnings.join(' / '):'調査完了：操作モードを有効にするとリモコンを使えます。');
  }catch(e){status(e.message);}
  finally{busy=false;controller=null;render();}
 }
+$('save').onclick=async()=>{if(busy||!privateIP($('ip').value)) {storageStatus('テレビの有効なIPアドレスを入力してください。');return;}busy=true;setEnabled();try{await persist(probe?.r);}finally{busy=false;render();}};
+$('remember').onchange=async()=>{
+ if($('remember').checked||busy||!stored?.rememberPSK)return;
+ // Revoking consent removes the saved PSK even when the user is editing IP.
+ busy=true;setEnabled();try{stored=await saveProfile({...stored,rememberPSK:false,psk:''});storageStatus('保存したPSKを消去しました。');}catch(e){storageStatus('PSKを消去できませんでした。保存データ消去を再試行してください。');}
+ finally{busy=false;render();}
+};
+$('erase').onclick=async()=>{
+ if(busy||!confirm('この端末に保存したIP・PSK・放送局・アプリ・IRCC一覧を消去しますか？'))return;
+ busy=true;setEnabled();try{await eraseProfile();stored=null;probe=null;$('ip').value='';$('psk').value='';$('remember').checked=false;$('enable').checked=false;status('保存データを消去しました。');storageStatus('保存されていません。');show('probe');}catch(e){storageStatus('消去できませんでした。'+e.message);}finally{busy=false;render();}
+};
+function useCache(){
+ if(!sameIP()||!stored?.inventory||!$('psk').value)return false;
+ try{const c=new Bravia($('ip').value,$('psk').value,{onRequest:log});const p=new Probe(c);if(!restoreInventory(p,stored.inventory))return false;probe=p;$('enable').checked=false;status('保存済み一覧を表示中。操作を許可してから選局してください（接続未確認）。');show('remote');return true;}catch(e){status(e.message);return false;}
+}
+$('use-cache').onclick=async()=>{if(busy||!useCache())return;busy=true;setEnabled();try{await persist();}finally{busy=false;render();}};
 $('connect').addEventListener('submit',e=>{e.preventDefault();connect(true);});
 $('quick').onclick=()=>connect(false);$('cancel').onclick=()=>controller?.abort();$('enable').onchange=setEnabled;
 async function operate(fn,label){
@@ -69,8 +101,14 @@ function render(){
  setEnabled();
 }
 $('launch').onclick=()=>operate(()=>probe.launch($('apps').value),'アプリ起動');$('send').onclick=()=>operate(()=>probe.key($('ircc').value),'IRCC操作');
-$('export').onclick=()=>{if(!probe)return;const r={...probe.r,mode:probe.r.requests.some(x=>x.mutation)?'explicit_control_test':'read_only'};const url=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='bravia_api_'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+$('export').onclick=()=>{if(!probe)return;const r={...probe.r,mode:probe.r.requests.some(x=>x.mutation)?'explicit_control_test':probe.r.mode};const url=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='bravia_api_'+new Date().toISOString().replace(/[:.]/g,'-')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEvent=e;$('install').hidden=false;});
 $('install').onclick=async()=>{if(installEvent){await installEvent.prompt();installEvent=null;$('install').hidden=true;}};
-render();
+async function initialize(){
+ busy=true;render();
+ try{stored=await loadProfile();if(stored){$('ip').value=stored.ip;$('psk').value=stored.psk;$('remember').checked=stored.rememberPSK;storageStatus(stored.rememberPSK?'保存した設定・PSKを読み込みました。':'保存した設定を読み込みました。PSKを入力してください。');if(stored.rememberPSK&&stored.inventory)useCache();}else storageStatus('設定はまだ保存されていません。');}
+ catch(e){storageUnavailable=true;storageStatus('ブラウザの保存機能を使用できません。通信は引き続き利用できます。');}
+ finally{busy=false;render();}
+}
+initialize();
