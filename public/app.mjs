@@ -22,7 +22,7 @@ function show(which){
 }
 $('tab-remote').onclick=()=>show('remote');$('tab-probe').onclick=()=>show('probe');
 function log(r){
- const line=(r.ok?'OK ':'NG ')+r.service+'/'+(r.request?.method??r.key)+' '+(r.http_status??r.error??'')+' '+r.elapsed_ms+'ms';
+ const line=(r.ok?'OK ':'NG ')+r.service+'/'+(r.request?.method??r.key)+' '+(r.http_status??r.error??'')+' '+r.elapsed_ms+'ms'+(r.error_detail?'\n  '+r.error_detail:'');
  $('log').textContent=($('log').textContent==='まだ通信していません。'?'':$('log').textContent+'\n')+line;
 }
 async function connect(full){

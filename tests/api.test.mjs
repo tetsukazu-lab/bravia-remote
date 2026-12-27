@@ -33,3 +33,18 @@ test('write guard and explicit single control',async()=>{const {client,probe,cal
 test('network/CORS failure stops early and retains diagnostic',async()=>{const c=new Bravia('192.168.1.10',PSK,{fetcher:async()=>{throw new TypeError('Failed to fetch');}});const r=await new Probe(c).run();assert.equal(r.requests.length,1);assert.equal(r.requests[0].error,'network_or_cors_or_permission');assert.ok(r.warnings.length);});
 test('cancel retains report',async()=>{const controller=new AbortController();controller.abort();const c=new Bravia('192.168.1.10',PSK,{signal:controller.signal,fetcher:async()=>{throw Error('should not call');}});const r=await new Probe(c).run();assert.equal(r.requests.length,0);assert.ok(r.warnings.length);});
 test('page limit is partial',async()=>{const {client}=fake();const r=await new Probe(client,{maxPages:1}).run({full:false});assert.equal(r.channels['tv:isdbt'].status,'partial');assert.equal(r.channels['tv:isdbt'].reason,'page_limit');});
+
+test('default browser fetch is invoked with the global receiver',async()=>{
+ const original=globalThis.fetch;
+ try{
+   globalThis.fetch=function(url,options){if(this!==globalThis)throw new TypeError('Illegal invocation');return Promise.resolve(Response.json({result:[{model:'KJ-65X8500E'}]}));};
+   const client=new Bravia('192.168.1.10',PSK);
+   const r=await client.rpc('system','getSystemInformation');
+   assert.equal(r.ok,true);
+ }finally{globalThis.fetch=original;}
+});
+test('diagnostic captures browser failure while masking PSK',async()=>{
+ const c=new Bravia('192.168.1.10',PSK,{fetcher:async()=>{throw new TypeError('Failed to fetch '+PSK);}});
+ const r=await c.rpc('system','getSystemInformation');
+ assert.equal(r.error_detail,'Failed to fetch [REDACTED]');
+});

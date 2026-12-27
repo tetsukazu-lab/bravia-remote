@@ -24,7 +24,7 @@ export function privateIP(ip) {
 }
 export class Bravia {
   #psk; #fetch; #seq=0;
-  constructor(ip,psk,{timeout=4000,fetcher=globalThis.fetch,signal,onRequest=()=>{}}={}) {
+  constructor(ip,psk,{timeout=4000,fetcher=globalThis.fetch.bind(globalThis),signal,onRequest=()=>{}}={}) {
     if(!privateIP(ip)) throw Error('家庭内LANのIPv4アドレスを入力してください。');
     if(!psk||!/^[\x20-\x7e]+$/.test(psk)) throw Error('PSKを入力してください（ASCII文字）。');
     this.ip=ip.trim(); this.#psk=psk; this.#fetch=fetcher; this.timeout=timeout; this.signal=signal; this.onRequest=onRequest; this.requests=[];
@@ -52,6 +52,8 @@ export class Bravia {
       }
     } catch(e) {
       item.error=c.signal.aborted?'timeout_or_abort':'network_or_cors_or_permission';
+      // Preserve browser error detail (without the credential) for diagnosis.
+      item.error_detail=String(e?.message??e?.name??'Unknown error').split(this.#psk).join('[REDACTED]').slice(0,300);
     } finally {
       clearTimeout(timer); this.signal?.removeEventListener('abort',abort);
       item.elapsed_ms=Math.round(performance.now()-started);
