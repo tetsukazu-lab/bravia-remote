@@ -12,7 +12,7 @@ const pskValid=x=>typeof x==='string'&&/^[\x20-\x7e]+$/.test(x);
 export function inventoryFrom(report) {
   if(!report||typeof report!=='object')return null;
   const services=Object.create(null);
-  for(const [service,method] of [['avContent','setPlayContent'],['appControl','setActiveApp']]){
+  for(const [service,method] of [['system','setPowerStatus'],['avContent','setPlayContent'],['appControl','setActiveApp']]){
     const methods=(Array.isArray(report.services?.[service]?.methods)?report.services[service].methods:[])
       .filter(x=>x?.name===method&&typeof x.version==='string'&&/^\d+\.\d+$/.test(x.version))
       .map(x=>({name:x.name,version:x.version}));

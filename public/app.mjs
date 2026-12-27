@@ -10,9 +10,12 @@ const keys=[['音量＋','VolumeUp'],['消音','Mute'],['音量－','VolumeDown'
 const status=s=>$('status').textContent=s;
 function button(label,fn){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.operation='';b.addEventListener('click',fn);return b;}
 function available(name){return probe?.r.ircc_codes.some(k=>k.name.toLowerCase()===name.toLowerCase());}
+const canPower=()=>privateIP($('ip').value)&&/^[\x20-\x7e]+$/.test($('psk').value);
 function setEnabled(){
  const connected=!!probe&&!probe.c.signal?.aborted&&(probe.r.mode==='cached_inventory'||probe.r.requests.some(r=>r.ok));
- $('enable').disabled=!connected||busy;if(!connected)$('enable').checked=false;
+ $('enable').disabled=!canPower()||busy;if(!canPower())$('enable').checked=false;
+ for(const b of document.querySelectorAll('[data-power]'))b.disabled=busy||!canPower()||!$('enable').checked;
+ $('power-check').disabled=busy||!canPower();
  const active=connected&&!busy&&$('enable').checked;
  for(const b of document.querySelectorAll('[data-operation]'))b.disabled=!active||b.dataset.unavailable==='true';
  $('quick').disabled=busy;$('connect').querySelector('[type=submit]').disabled=busy;$('cancel').disabled=!controller||!busy;
@@ -76,7 +79,34 @@ async function operate(fn,label){
  catch(e){status(e.message);}
  finally{busy=false;render();}
 }
+function ensurePowerProbe(){
+ if(!canPower())throw Error('テレビのIPとPSKを入力してください。');
+ if(!probe||probe.c.signal?.aborted){
+   probe=new Probe(new Bravia($('ip').value,$('psk').value,{onRequest:log}));
+   if(sameIP()&&stored?.inventory)restoreInventory(probe,stored.inventory);
+ }
+ return probe;
+}
+function powerState(){
+ const p=probe?.r.device?.getPowerStatus;
+ const state=p?.ok&&Array.isArray(p.result)?p.result.find(x=>x&&typeof x.status==='string')?.status:null;
+ return state==='active'?'ON（稼働中）':state==='standby'?'OFF（待機中）':'未確認';
+}
+async function changePower(on){
+ if(busy||!canPower()||!$('enable').checked)return;
+ try{const p=ensurePowerProbe();await operate(()=>p.power(on),on?'電源ON':'電源OFF');}
+ catch(e){status(e.message);render();}
+}
+$('power-on').onclick=()=>changePower(true);
+$('power-off').onclick=()=>changePower(false);
+$('power-check').onclick=async()=>{
+ if(busy||!canPower())return;
+ busy=true;setEnabled();status('電源状態を取得中');
+ try{const p=ensurePowerProbe();const reply=await p.getPowerState();status(reply.ok?'電源状態：'+powerState():'電源状態を取得できませんでした。通信や待機設定を確認してください。');}
+ catch(e){status(e.message);}finally{busy=false;render();}
+};
 function render(){
+ $('power-state').textContent=powerState();
  const r=probe?.r;const m=$('summary');m.replaceChildren();
  for(const [label,n] of [['サービス',r?.summary?.services??0],['API',r?.summary?.methods??0],['IRCC',r?.ircc_codes.length??0],['アプリ',r?.applications.length??0],['放送局',r?.summary?.channels??0],['通信成功',r?.summary?.requests_ok??0]]){
    const d=document.createElement('div');d.className='metric';const strong=document.createElement('strong');strong.textContent=n;const span=document.createElement('span');span.textContent=label;d.append(strong,span);m.append(d);
@@ -107,7 +137,7 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEven
 $('install').onclick=async()=>{if(installEvent){await installEvent.prompt();installEvent=null;$('install').hidden=true;}};
 async function initialize(){
  busy=true;render();
- try{stored=await loadProfile();if(stored){$('ip').value=stored.ip;$('psk').value=stored.psk;$('remember').checked=stored.rememberPSK;storageStatus(stored.rememberPSK?'保存した設定・PSKを読み込みました。':'保存した設定を読み込みました。PSKを入力してください。');if(stored.rememberPSK&&stored.inventory)useCache();}else storageStatus('設定はまだ保存されていません。');}
+ try{stored=await loadProfile();if(stored){$('ip').value=stored.ip;$('psk').value=stored.psk;$('remember').checked=stored.rememberPSK;storageStatus(stored.rememberPSK?'保存した設定・PSKを読み込みました。':'保存した設定を読み込みました。PSKを入力してください。');if(stored.rememberPSK){if(stored.inventory)useCache();else{status('保存した設定を使用できます。電源操作または接続・一覧取得を行ってください。');show('remote');}}}else storageStatus('設定はまだ保存されていません。');}
  catch(e){storageUnavailable=true;storageStatus('ブラウザの保存機能を使用できません。通信は引き続き利用できます。');}
  finally{busy=false;render();}
 }

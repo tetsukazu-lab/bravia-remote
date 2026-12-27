@@ -1,6 +1,6 @@
 export const SERVICES = ['guide','system','avContent','appControl','audio','video','cec','accessControl','recording','browser','encryption','notification'];
 export const READ = new Set(['getSupportedApiInfo','getServiceProtocols','getVersions','getMethodTypes','getSystemInformation','getInterfaceInformation','getPowerStatus','getRemoteControllerInfo','getApplicationList','getSchemeList','getSourceList','getContentList','getPlayingContentInfo','getVolumeInformation']);
-const writes = new Set(['avContent/setPlayContent','appControl/setActiveApp']);
+const writes = new Set(['avContent/setPlayContent','appControl/setActiveApp','system/setPowerStatus']);
 const versionRE = /^\d+\.\d+$/;
 const serviceRE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const uniq = values => [...new Set(values)];
@@ -64,6 +64,7 @@ export class Bravia {
   }
   async rpc(service,method,params=[],version='1.0',explicit=false) {
     if(!serviceRE.test(service)||!(READ.has(method)&&!explicit||explicit&&writes.has(service+'/'+method)))throw Error('許可されていないAPIです。');
+    if(service==='system'&&method==='setPowerStatus'&&(!Array.isArray(params)||params.length!==1||typeof params[0]?.status!=='boolean'))throw Error('電源状態はONまたはOFFで指定してください。');
     const p={method,params,id:++this.#seq}; if(version!==null)p.version=version;
     return this.exchange('/sony/'+service,JSON.stringify(p),{'Content-Type':'application/json'},{service,request:p,mutation:explicit});
   }
@@ -153,6 +154,18 @@ export class Probe {
     finally {
       this.r.finished_at=new Date().toISOString();this.r.summary={requests_ok:this.c.requests.filter(x=>x.ok).length,requests_failed:this.c.requests.filter(x=>!x.ok).length,services:Object.values(this.r.services).filter(x=>x.reachable).length,methods:Object.values(this.r.services).reduce((n,x)=>n+x.methods.length,0),ircc_codes:this.r.ircc_codes.length,applications:this.r.applications.length,channels:Object.values(this.r.channels).reduce((n,x)=>n+x.count,0)};
     }
+  }
+  async getPowerState(){
+    const call=await this.read('system','getPowerStatus');
+    this.r.device.getPowerStatus={ok:call.ok,result:result(call)};
+    return call;
+  }
+  async power(on){
+    if(typeof on!=='boolean')throw Error('電源状態はONまたはOFFで指定してください。');
+    const call=await this.c.rpc('system','setPowerStatus',[{status:on}],this.controlVersion('system','setPowerStatus'),true);
+    // API acceptance is not proof of the physical state. A fresh read is required.
+    this.r.device.getPowerStatus={ok:false,result:[]};
+    return call;
   }
   async tune(uri){if(!Object.values(this.r.channels).some(b=>b.entries.some(x=>x.uri===uri)))throw Error('取得済み放送局を選択してください。');return this.c.rpc('avContent','setPlayContent',[{uri}],this.controlVersion('avContent','setPlayContent'),true);}
   async launch(uri){if(!this.r.applications.some(a=>a.uri===uri))throw Error('取得済みアプリを選択してください。');return this.c.rpc('appControl','setActiveApp',[{uri}],this.controlVersion('appControl','setActiveApp'),true);}

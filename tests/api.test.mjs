@@ -19,7 +19,8 @@ function fake(){
      case 'getSchemeList':r=[[{scheme:'tv'}]];break;
      case 'getSourceList':r=[[{source:'tv:isdbt'}]];break;
      case 'getContentList':if(p.params[0].source==='tv:isdbt')r=[p.params[0].stIdx===0?[{uri:URI,title:'NHK総合',dispNum:'1',index:0}]:[]];break;
-     case 'setPlayContent':case 'setActiveApp':r=[];break;
+     case 'getPowerStatus':r=[{status:'standby'}];break;
+     case 'setPlayContent':case 'setActiveApp':case 'setPowerStatus':r=[];break;
    }
    return Response.json(r===undefined?{error:[12,'unsupported']}:{result:r});
  };
@@ -85,4 +86,29 @@ test('save, load, revoke PSK and erase profile through DB transactions',async()=
  await saveProfile({...p,rememberPSK:false},db);const restored=await loadProfile(db);
  assert.equal(restored.psk,'');assert.equal(restored.ip,p.ip);
  await eraseProfile(db);assert.equal(await loadProfile(db),null);
+});
+
+test('power state is readable and explicit ON/OFF is sent exactly once each even without inventory',async()=>{
+ const {probe,calls,client}=fake();
+ assert.equal(calls.length,0);
+ await assert.rejects(client.rpc('system','setPowerStatus',[{status:true}]));
+ await assert.rejects(client.rpc('system','setPowerStatus',[{status:'true'}],'1.0',true));
+ await assert.rejects(probe.power('on'));
+ assert.equal(calls.length,0);
+ const state=await probe.getPowerState();
+ assert.equal(state.ok,true);assert.equal(probe.r.device.getPowerStatus.result[0].status,'standby');
+ await probe.power(true);assert.equal(probe.r.device.getPowerStatus.ok,false);
+ await probe.power(false);
+ const writes=calls.filter(x=>x.method==='setPowerStatus');
+ assert.deepEqual(writes.map(w=>w.params),[[{status:true}],[{status:false}]]);
+ assert.equal(client.requests.filter(x=>x.mutation).length,2);
+});
+test('power uses the advertised API version and persists it with inventory',async()=>{
+ const {probe,calls}=fake();
+ probe.service('system').methods.push({name:'setPowerStatus',version:'1.2'});
+ await probe.run({full:false});
+ const inv=inventoryFrom(probe.r);
+ assert.equal(inv.services.system.methods[0].version,'1.2');
+ await probe.power(true);
+ assert.equal(calls.find(x=>x.method==='setPowerStatus').version,'1.2');
 });
