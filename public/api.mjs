@@ -1,6 +1,7 @@
+import {programRows,recordingTemplates,reservationParams,sameReservation} from './guide.mjs';
 export const SERVICES = ['guide','system','avContent','appControl','audio','video','cec','accessControl','recording','browser','encryption','notification'];
-export const READ = new Set(['getSupportedApiInfo','getServiceProtocols','getVersions','getMethodTypes','getSystemInformation','getInterfaceInformation','getPowerStatus','getRemoteControllerInfo','getApplicationList','getSchemeList','getSourceList','getContentList','getPlayingContentInfo','getVolumeInformation']);
-const writes = new Set(['avContent/setPlayContent','appControl/setActiveApp','system/setPowerStatus']);
+export const READ = new Set(['getSupportedApiInfo','getServiceProtocols','getVersions','getMethodTypes','getSystemInformation','getInterfaceInformation','getPowerStatus','getRemoteControllerInfo','getApplicationList','getSchemeList','getSourceList','getContentList','getPlayingContentInfo','getVolumeInformation','getScheduleList','getConflictScheduleList','getSupportedRepeatType']);
+const writes = new Set(['avContent/setPlayContent','appControl/setActiveApp','system/setPowerStatus','recording/addSchedule']);
 const versionRE = /^\d+\.\d+$/;
 const serviceRE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const uniq = values => [...new Set(values)];
@@ -9,7 +10,7 @@ function* walk(o) {
   if (o && typeof o === 'object') for (const v of Object.values(o)) yield* walk(v);
 }
 const objects = o => [...walk(o)].filter(x=>x && typeof x==='object' && !Array.isArray(x));
-const result = r => r.ok ? r.response.result : [];
+const result = r => r.ok ? (r.response.result??r.response.results) : [];
 function clean(o, psk) {
   if (Array.isArray(o)) return o.map(x=>clean(x,psk));
   if (o && typeof o==='object') return Object.fromEntries(Object.entries(o).map(([k,v])=>[k,/^(x[-_]auth[-_]psk|psk|pre[-_]?shared[-_]?key|authorization|cookie|set-cookie)$/i.test(k)?'[REDACTED]':clean(v,psk)]));
@@ -47,7 +48,7 @@ export class Bravia {
         try {item.response=clean(JSON.parse(raw),this.#psk);} catch {item.error='non_json_response';}
         if(!resp.ok)item.error='http_error';
         else if(item.response?.error)item.error='api_error';
-        else if(item.response && Object.hasOwn(item.response,'result'))item.ok=true;
+        else if(item.response && (Object.hasOwn(item.response,'result')||meta.request?.method==='getMethodTypes'&&Object.hasOwn(item.response,'results')))item.ok=true;
         else item.error??='unexpected_response';
       }
     } catch(e) {
@@ -76,7 +77,7 @@ export class Bravia {
 }
 export class Probe {
   constructor(client,{maxPages=30,onProgress=()=>{}}={}) {
-    this.c=client;this.maxPages=maxPages;this.progress=onProgress;
+    this.c=client;this.maxPages=maxPages;this.progress=onProgress;this.programs=[];this.reservations=[];this.recordingReady=false;
     this.r={schema_version:1,started_at:new Date().toISOString(),target:{ip:client.ip,expected_model:'KJ-65X8500E'},mode:'read_only',services:Object.create(null),device:{},ircc_codes:[],applications:[],broadcast_sources:[],channels:Object.create(null),collection:{},requests:client.requests,warnings:[]};
   }
   service(name){return this.r.services[name]??={advertised:false,reachable:false,versions:[],methods:[],protocols:[]};}
@@ -154,6 +155,69 @@ export class Probe {
     finally {
       this.r.finished_at=new Date().toISOString();this.r.summary={requests_ok:this.c.requests.filter(x=>x.ok).length,requests_failed:this.c.requests.filter(x=>!x.ok).length,services:Object.values(this.r.services).filter(x=>x.reachable).length,methods:Object.values(this.r.services).reduce((n,x)=>n+x.methods.length,0),ircc_codes:this.r.ircc_codes.length,applications:this.r.applications.length,channels:Object.values(this.r.channels).reduce((n,x)=>n+x.count,0)};
     }
+  }
+  async getGuide(){
+    // Read the current service without changing channel. Other program rows are
+    // included only when the TV returns an explicit program title and time.
+    const call=await this.read('avContent','getPlayingContentInfo');
+    if(call.ok)this.r.device.getPlayingContentInfo={ok:true,result:result(call)};
+    const rows=[...objects(result(call))];
+    for(const source of Object.keys(this.r.channels)){
+      // A station list is not an EPG. Inspect returned fields only; never
+      // tune through stations or infer a title from the channel label.
+      const count=this.r.channels[source].entries.length;
+      for(let start=0;start<count&&start<500;start+=50){
+        let a=await this.read('avContent','getContentList',[{source,stIdx:start,cnt:50}]);
+        if(!a.ok)a=await this.read('avContent','getContentList',[{uri:source,stIdx:start,cnt:50}]);
+        if(!a.ok)break;
+        rows.push(...objects(result(a)));
+      }
+    }
+    this.programs=programRows(rows,this.r.channels);
+    return {ok:call.ok,programs:this.programs};
+  }
+  importGuide(rows){
+    this.programs=programRows(rows,this.r.channels);
+    return this.programs;
+  }
+  async getReservations(){
+    this.recordingReady=false;this.reservations=[];
+    // Only advertised 1.0 time-based reservation is supported, never guess
+    // newer signatures or send a speculative mutation.
+    const meta=await this.c.rpc('recording','getMethodTypes',['1.0']);
+    if(meta.ok)for(const row of walk(result(meta)))if(Array.isArray(row)&&row.length>=4&&typeof row[0]==='string')this.method(this.service('recording'),row[0],row[3],{signature:row});
+    let complete=false;
+    for(let start=0;start<500;){
+      const call=await this.read('recording','getScheduleList',[{stIdx:start,cnt:50}]);
+      if(!call.ok)break;
+      let rows=result(call);if(Array.isArray(rows)&&rows.length===1&&Array.isArray(rows[0]))rows=rows[0];
+      if(!Array.isArray(rows)||rows.some(x=>!x||typeof x.id!=='string'))break;
+      if(!rows.length){complete=true;break;}
+      if(rows.some(x=>this.reservations.some(y=>y.id===x.id)))break;
+      this.reservations.push(...rows);start+=rows.length;
+
+    }
+    const methods=this.service('recording').methods;
+    this.recordingReady=complete&&meta.ok&&methods.some(x=>x.name==='addSchedule'&&x.version==='1.0')&&methods.some(x=>x.name==='getConflictScheduleList'&&x.version==='1.0');
+    return {complete,ready:this.recordingReady,templates:recordingTemplates(this.reservations),reservations:this.reservations};
+  }
+  async reserve(program,template){
+    if(!this.recordingReady||!this.programs.includes(program)||!recordingTemplates(this.reservations).some(t=>JSON.stringify(t)===JSON.stringify(template)))throw Error('取得済み番組とテレビの単発予約設定を選択してください。');
+    const p=reservationParams(program,template);
+    if(this.reservations.some(x=>sameReservation(x,p)))throw Error('同じ時間帯の予約がすでにあります。');
+    const existing=await this.getReservations();
+    if(!existing.complete||!existing.ready||!existing.templates.some(t=>JSON.stringify(t)===JSON.stringify(template)))throw Error('予約状況または単発設定を確認できません。');
+    if(existing.reservations.some(x=>sameReservation(x,p)))throw Error('同じ予約がすでにあります。');
+    const {type,quality,...conflictParams}=p;
+    const conflict=await this.c.rpc('recording','getConflictScheduleList',[conflictParams],'1.0');
+    if(!conflict.ok||!(Array.isArray(result(conflict))&&(result(conflict).length===0||result(conflict).length===1&&Array.isArray(result(conflict)[0])&&result(conflict)[0].length===0)))throw Error('予約の重複があるか、確認できません。テレビの番組表で確認してください。');
+    // Exactly one explicit write; no retry even if response is lost.
+    const call=await this.c.rpc('recording','addSchedule',[p],'1.0',true);
+    this.recordingReady=false;
+    if(!call.ok)return {ok:false};
+    // API acceptance/annotation does not by itself prove registration.
+    const updated=await this.getReservations();
+    return {ok:updated.complete&&updated.reservations.some(x=>sameReservation(x,p))};
   }
   async getPowerState(){
     const call=await this.read('system','getPowerStatus');

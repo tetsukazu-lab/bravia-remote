@@ -50,9 +50,11 @@ input:not([type=checkbox]),select{display:block;width:100%;min-height:44px;paddi
 details{margin-top:10px}details.card{margin-top:0}summary{cursor:pointer;font-size:13px;font-weight:650;color:#c4dbf8;padding:6px 0}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto;font-size:11px;color:#bbd0e8;background:#0d1624;padding:10px;border-radius:8px}
 .inline-field{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px}.danger-text{color:#ffc9d0}
-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:680px;display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:6px 12px calc(6px + env(safe-area-inset-bottom));background:#171f2b;border-top:1px solid #334155;z-index:5}
+nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:680px;display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:6px 12px calc(6px + env(safe-area-inset-bottom));background:#171f2b;border-top:1px solid #334155;z-index:5}
 nav button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-height:50px;padding:4px;background:transparent;color:#aebbd0;font-size:12px}
 nav button span{font-size:21px;line-height:1.1}nav button[aria-selected=true]{color:#dcecff;background:#2a405e}
 [hidden]{display:none!important}
 @media(min-width:540px){.channels{grid-template-columns:repeat(4,minmax(0,1fr))}.channels button{min-height:76px}.card{padding:16px}header{padding-top:20px}}
 @media(max-width:340px){.segmented button{padding:6px 7px}.channel-tools{gap:4px}.power-row button,.volume-row button{font-size:12px}.channels button{padding:7px}.channels button .channel-code{font-size:9px}}
+
+.shortcut-row button{font-size:13px;min-height:40px}.programs{display:grid;gap:8px;margin-top:10px}.program{padding:10px;border:1px solid var(--border);border-radius:9px;background:#121b28;overflow-wrap:anywhere}.program h3{font-size:14px;margin:4px 0}.program .hint{margin:0}.program .actions{margin-top:7px}.program button{font-size:13px;min-height:40px}.program .reserve{background:#743946;color:#ffe4e9;border-color:#925060}#guide-file{font-size:12px}

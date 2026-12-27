@@ -127,3 +127,39 @@ test('terrestrial main list prefers primary services and preserves actual URIs',
  assert.equal(visibleChannels(entries,'tv:isdbbs').length,entries.length);
  assert.equal(channelNumber(entries[0],'tv:isdbbs',true),'032');
 });
+
+import {programRows,recordingKey,recordingTemplates,reservationParams} from '../public/guide.mjs';
+test('guide excludes station-only rows, unknown URIs, expired programs and unzoned dates',()=>{
+ const ch={uri:URI,title:'局名'};
+ const channels={'tv:isdbt':{entries:[ch]}};
+ const start='2099-01-01T12:00:00+09:00';
+ const good={uri:URI,programTitle:'番組',startDateTime:start,durationSec:1800};
+ assert.deepEqual(programRows([ch,good,{...good,uri:'tv:isdbt?other=1'},{...good,startDateTime:'2099-01-01T12:00:00'},{...good,startDateTime:'2000-01-01T00:00:00Z'}],channels).map(x=>x.title),['番組']);
+ assert.equal(recordingKey([{name:'OneTouchView',value:'AAAA'}]),'OneTouchView');
+ assert.equal(recordingKey([{name:'OneTouchView',value:'AAAA'},{name:'OneTouchView',value:'BBBB'}]),undefined);
+ assert.equal(recordingTemplates([{type:'view',repeatType:'once',quality:''},{type:'record',repeatType:'daily',quality:'DR'}]).length,0);
+ assert.throws(()=>reservationParams(programRows([good],channels)[0],{repeatType:'daily'}));
+});
+test('reservation discovery is read-only, conflict blocks write, accepted write verified with TV list',async()=>{
+ const calls=[];let conflict=false,registered=false;
+ const old={id:'old',type:'recording',uri:URI,title:'別番組',startDateTime:'2098-01-01T00:00:00+09:00',durationSec:1800,repeatType:'once',quality:'DR'};
+ const raw={uri:URI,programTitle:'未来番組',startDateTime:'2099-01-01T12:00:00+09:00',durationSec:1800};
+ let actual;
+ const fetcher=async(url,opt)=>{
+   const p=JSON.parse(opt.body);calls.push(p);
+   if(p.method==='getMethodTypes')return Response.json({results:[['addSchedule',[],[],'1.0'],['getConflictScheduleList',[],[],'1.0']]});
+   if(p.method==='getScheduleList')return Response.json({result:[p.params[0].stIdx?[]:[old,...(registered?[{id:'new',...actual}]:[])]]});
+   if(p.method==='getConflictScheduleList')return Response.json({result:[conflict?[old]:[]]});
+   if(p.method==='addSchedule'){actual=p.params[0];registered=true;return Response.json({result:[{annotation:0}]});}
+   throw Error('unexpected method');
+ };
+ const p=new Probe(new Bravia('192.168.1.10',PSK,{fetcher}));
+ p.r.channels['tv:isdbt']={entries:[{uri:URI,title:'局'}]};
+ const r=await p.getReservations();assert.equal(r.ready,true);assert.ok(p.r.requests.every(x=>!x.mutation));
+ const [program]=p.importGuide([raw]),[template]=r.templates;
+ conflict=true;await assert.rejects(()=>p.reserve(program,template),/重複/);assert.equal(calls.filter(x=>x.method==='addSchedule').length,0);
+ conflict=false;assert.equal((await p.reserve(program,template)).ok,true);
+ assert.equal(calls.filter(x=>x.method==='addSchedule').length,1);assert.equal(actual.uri,URI);
+ await assert.rejects(()=>p.reserve(program,template),/すでに/);
+ assert.equal(calls.filter(x=>x.method==='addSchedule').length,1);
+});
