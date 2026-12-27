@@ -1,0 +1,161 @@
+export const SERVICES = ['guide','system','avContent','appControl','audio','video','cec','accessControl','recording','browser','encryption','notification'];
+export const READ = new Set(['getSupportedApiInfo','getServiceProtocols','getVersions','getMethodTypes','getSystemInformation','getInterfaceInformation','getPowerStatus','getRemoteControllerInfo','getApplicationList','getSchemeList','getSourceList','getContentList','getPlayingContentInfo','getVolumeInformation']);
+const writes = new Set(['avContent/setPlayContent','appControl/setActiveApp']);
+const versionRE = /^\d+\.\d+$/;
+const serviceRE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const uniq = values => [...new Set(values)];
+function* walk(o) {
+  yield o;
+  if (o && typeof o === 'object') for (const v of Object.values(o)) yield* walk(v);
+}
+const objects = o => [...walk(o)].filter(x=>x && typeof x==='object' && !Array.isArray(x));
+const result = r => r.ok ? r.response.result : [];
+function clean(o, psk) {
+  if (Array.isArray(o)) return o.map(x=>clean(x,psk));
+  if (o && typeof o==='object') return Object.fromEntries(Object.entries(o).map(([k,v])=>[k,/^(x[-_]auth[-_]psk|psk|pre[-_]?shared[-_]?key|authorization|cookie|set-cookie)$/i.test(k)?'[REDACTED]':clean(v,psk)]));
+  if (typeof o === 'string') return o === psk ? '[REDACTED]' : psk.length>=6 ? o.split(psk).join('[REDACTED]') : o;
+  return o;
+}
+export function privateIP(ip) {
+  const p=ip.trim().split('.');
+  if(p.length!==4 || p.some(x=>!(/^(0|[1-9]\d{0,2})$/.test(x))||+x>255)) return false;
+  const [a,b]=p.map(Number);
+  return a===10||a===172&&b>=16&&b<=31||a===192&&b===168||a===169&&b===254;
+}
+export class Bravia {
+  #psk; #fetch; #seq=0;
+  constructor(ip,psk,{timeout=4000,fetcher=globalThis.fetch.bind(globalThis),signal,onRequest=()=>{}}={}) {
+    if(!privateIP(ip)) throw Error('家庭内LANのIPv4アドレスを入力してください。');
+    if(!psk||!/^[\x20-\x7e]+$/.test(psk)) throw Error('PSKを入力してください（ASCII文字）。');
+    this.ip=ip.trim(); this.#psk=psk; this.#fetch=fetcher; this.timeout=timeout; this.signal=signal; this.onRequest=onRequest; this.requests=[];
+  }
+  async exchange(path,body,headers,meta,soap=false) {
+    if(this.signal?.aborted) throw new DOMException('Cancelled','AbortError');
+    const c=new AbortController();
+    const abort=()=>c.abort();
+    this.signal?.addEventListener('abort',abort,{once:true});
+    const timer=setTimeout(()=>c.abort(),this.timeout);
+    const started=performance.now(), item={...meta,at:new Date().toISOString(),ok:false};
+    try {
+      const resp=await this.#fetch('http://'+this.ip+path,{method:'POST',headers:{...headers,'X-Auth-PSK':this.#psk},body,mode:'cors',credentials:'omit',cache:'no-store',redirect:'error',targetAddressSpace:'local',signal:c.signal});
+      item.http_status=resp.status;
+      const raw=await resp.text();
+      if(soap) {
+        item.ok=resp.ok&&!/<(?:[\w.-]+:)?Fault(?:\s|>)/i.test(raw);
+        if(!item.ok)item.error='soap_or_http_error';
+      } else {
+        try {item.response=clean(JSON.parse(raw),this.#psk);} catch {item.error='non_json_response';}
+        if(!resp.ok)item.error='http_error';
+        else if(item.response?.error)item.error='api_error';
+        else if(item.response && Object.hasOwn(item.response,'result'))item.ok=true;
+        else item.error??='unexpected_response';
+      }
+    } catch(e) {
+      item.error=c.signal.aborted?'timeout_or_abort':'network_or_cors_or_permission';
+      // Preserve browser error detail (without the credential) for diagnosis.
+      item.error_detail=String(e?.message??e?.name??'Unknown error').split(this.#psk).join('[REDACTED]').slice(0,300);
+    } finally {
+      clearTimeout(timer); this.signal?.removeEventListener('abort',abort);
+      item.elapsed_ms=Math.round(performance.now()-started);
+      this.requests.push(item); this.onRequest(item);
+    }
+    if(this.signal?.aborted) throw new DOMException('Cancelled','AbortError');
+    return item;
+  }
+  async rpc(service,method,params=[],version='1.0',explicit=false) {
+    if(!serviceRE.test(service)||!(READ.has(method)&&!explicit||explicit&&writes.has(service+'/'+method)))throw Error('許可されていないAPIです。');
+    const p={method,params,id:++this.#seq}; if(version!==null)p.version=version;
+    return this.exchange('/sony/'+service,JSON.stringify(p),{'Content-Type':'application/json'},{service,request:p,mutation:explicit});
+  }
+  async ircc(key,code,explicit=false) {
+    if(!explicit||!code||!/^[A-Za-z0-9+/=]+$/.test(code))throw Error('明示的な操作と取得済みIRCCコードが必要です。');
+    const body='<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:X_SendIRCC xmlns:u="urn:schemas-sony-com:service:IRCC:1"><IRCCCode>'+code+'</IRCCCode></u:X_SendIRCC></s:Body></s:Envelope>';
+    return this.exchange('/sony/ircc',body,{'Content-Type':'text/xml; charset=UTF-8','SOAPACTION':'"urn:schemas-sony-com:service:IRCC:1#X_SendIRCC"'},{service:'ircc',key,mutation:true},true);
+  }
+}
+export class Probe {
+  constructor(client,{maxPages=30,onProgress=()=>{}}={}) {
+    this.c=client;this.maxPages=maxPages;this.progress=onProgress;
+    this.r={schema_version:1,started_at:new Date().toISOString(),target:{ip:client.ip,expected_model:'KJ-65X8500E'},mode:'read_only',services:Object.create(null),device:{},ircc_codes:[],applications:[],broadcast_sources:[],channels:Object.create(null),collection:{},requests:client.requests,warnings:[]};
+  }
+  service(name){return this.r.services[name]??={advertised:false,reachable:false,versions:[],methods:[],protocols:[]};}
+  method(info,name,version,extra={}){
+    if(typeof name!=='string'||!versionRE.test(version))return;
+    const row=info.methods.find(x=>x.name===name&&x.version===version);
+    if(row)Object.assign(row,extra);else info.methods.push({name,version,...extra});
+  }
+  versions(service,method){return uniq(['1.0',...this.service(service).methods.filter(m=>m.name===method).map(m=>m.version)]);}
+  async read(s,m,p=[]){
+    let call;for(const v of this.versions(s,m)){call=await this.c.rpc(s,m,p,v);if(call.ok){this.service(s).reachable=true;break;}}return call;
+  }
+  async introspect(){
+    const services=new Set(SERVICES);
+    let guide=await this.c.rpc('guide','getSupportedApiInfo',[{services:[]}]);
+    if(!guide.ok)guide=await this.c.rpc('guide','getSupportedApiInfo');
+    const protocols=await this.c.rpc('guide','getServiceProtocols');
+    for(const e of objects([result(guide),result(protocols)])){
+      const n=e.service??e.serviceName;
+      if(typeof n!=='string'||!serviceRE.test(n)||services.size>=40&&!services.has(n))continue;
+      services.add(n);const info=this.service(n);info.advertised=true;
+      if(Array.isArray(e.protocols))info.protocols=e.protocols;
+      for(const a of Array.isArray(e.apis)?e.apis:[])for(const v of Array.isArray(a?.versions)?a.versions:[])this.method(info,a.name,typeof v==='string'?v:v?.version,{metadata:v});
+    }
+    const readMeta=async(s,m,p)=>{let a=await this.c.rpc(s,m,p);if(!a.ok)a=await this.c.rpc(s,m,p,null);return a;};
+    for(const s of services){
+      this.progress('サービス: '+s);
+      const info=this.service(s), v=await readMeta(s,'getVersions',[]), all=await readMeta(s,'getMethodTypes',['']);
+      const ingest=a=>{for(const row of walk(result(a)))if(Array.isArray(row)&&row.length>=4&&typeof row[0]==='string'&&typeof row[3]==='string'&&versionRE.test(row[3]))this.method(info,row[0],row[3],{signature:row});};
+      ingest(all);
+      const versions=uniq([...walk(result(v))].filter(x=>typeof x==='string'&&versionRE.test(x)).concat(info.methods.map(m=>m.version)));
+      for(const ver of (versions.length?versions:['1.0']).slice(0,20))ingest(await readMeta(s,'getMethodTypes',[ver]));
+      info.versions=uniq([...versions,...info.methods.map(m=>m.version)]);info.reachable=this.c.requests.some(x=>x.service===s&&x.ok);
+      info.methods.sort((a,b)=>a.name.localeCompare(b.name)||a.version.localeCompare(b.version));
+    }
+  }
+  async channels(source){
+    const b=this.r.channels[source]={entries:[],status:'partial',pages:0,count:0};let start=0;const seen=new Set();
+    for(let i=0;i<this.maxPages;i++){
+      let a=await this.read('avContent','getContentList',[{source,stIdx:start,cnt:50}]);
+      if(!a.ok)a=await this.read('avContent','getContentList',[{uri:source,stIdx:start,cnt:50}]);
+      if(!a.ok){b.status=i?'partial':'failed';b.reason='request_failed';break;}
+      let rows=result(a);if(Array.isArray(rows)&&rows.length===1&&Array.isArray(rows[0]))rows=rows[0];
+      if(!Array.isArray(rows)||rows.some(x=>!x||typeof x.uri!=='string')){b.reason='unexpected_content_shape';break;}
+      b.pages++;if(!rows.length){b.status='complete';break;}
+      let added=0;for(const x of rows)if(!seen.has(x.uri)){seen.add(x.uri);b.entries.push(x);added++;}
+      b.count=b.entries.length;if(!added){b.reason='repeated_page';break;}
+      start=Math.max(start+rows.length,...rows.map(x=>Number.isInteger(x.index)&&x.index>=start?x.index+1:0));
+      if(i===this.maxPages-1)b.reason='page_limit';
+    }
+  }
+  async run({full=true}={}){
+    try {
+      this.progress('接続確認');
+      const first=await this.read('system','getSystemInformation');
+      this.r.device.getSystemInformation={ok:first.ok,result:result(first)};
+      if(!first.ok&&['network_or_cors_or_permission','timeout_or_abort'].includes(first.error)){
+        this.r.warnings.push('最初の接続に失敗。IP・Wi-Fi・PSK・ローカルネットワーク権限・CORSを確認。');return this.r;
+      }
+      if(full)await this.introspect();
+      for(const [s,m] of [['system','getInterfaceInformation'],['system','getPowerStatus'],['avContent','getPlayingContentInfo'],['audio','getVolumeInformation']]){
+        this.progress(m);const a=await this.read(s,m);this.r.device[m]={ok:a.ok,result:result(a)};
+      }
+      for(const [s,m,k,fields] of [['system','getRemoteControllerInfo','ircc_codes',['name','value']],['appControl','getApplicationList','applications',['title','uri']]]){
+        this.progress(m);const a=await this.read(s,m);this.r[k]=objects(result(a)).filter(x=>fields.every(f=>typeof x[f]==='string'));this.r.collection[k]={ok:a.ok,count:this.r[k].length};
+      }
+      const scheme=await this.read('avContent','getSchemeList'), src=await this.read('avContent','getSourceList',[{scheme:'tv'}]);
+      this.r.collection.schemes={ok:scheme.ok,result:result(scheme)};this.r.collection.source_list={ok:src.ok,result:result(src)};
+      const found=uniq(objects(result(src)).map(x=>x.source).filter(x=>typeof x==='string'&&x.startsWith('tv:')));
+      for(const source of uniq([...found,'tv:isdbt','tv:isdbbs','tv:isdbcs'])){
+        this.progress('放送局: '+source);this.r.broadcast_sources.push({source,origin:found.includes(source)?'reported':'fallback_candidate'});await this.channels(source);
+      }
+      return this.r;
+    } catch(e) {this.r.warnings.push(e.name==='AbortError'?'調査を中断しました。':'調査が途中で終了しました。');return this.r;}
+    finally {
+      this.r.finished_at=new Date().toISOString();this.r.summary={requests_ok:this.c.requests.filter(x=>x.ok).length,requests_failed:this.c.requests.filter(x=>!x.ok).length,services:Object.values(this.r.services).filter(x=>x.reachable).length,methods:Object.values(this.r.services).reduce((n,x)=>n+x.methods.length,0),ircc_codes:this.r.ircc_codes.length,applications:this.r.applications.length,channels:Object.values(this.r.channels).reduce((n,x)=>n+x.count,0)};
+    }
+  }
+  async tune(uri){if(!Object.values(this.r.channels).some(b=>b.entries.some(x=>x.uri===uri)))throw Error('取得済み放送局を選択してください。');return this.c.rpc('avContent','setPlayContent',[{uri}],this.controlVersion('avContent','setPlayContent'),true);}
+  async launch(uri){if(!this.r.applications.some(a=>a.uri===uri))throw Error('取得済みアプリを選択してください。');return this.c.rpc('appControl','setActiveApp',[{uri}],this.controlVersion('appControl','setActiveApp'),true);}
+  controlVersion(s,m){const vs=this.service(s).methods.filter(x=>x.name===m).map(x=>x.version);return !vs.length||vs.includes('1.0')?'1.0':vs[0];}
+  async key(name){const codes=uniq(this.r.ircc_codes.filter(x=>x.name.toLowerCase()===name.toLowerCase()).map(x=>x.value));if(codes.length!==1)throw Error('対象IRCCキーが未取得、または一意ではありません。');return this.c.ircc(name,codes[0],true);}
+}
