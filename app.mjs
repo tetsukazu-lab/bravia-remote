@@ -1,9 +1,10 @@
 import {Bravia,Probe,privateIP} from './api.mjs';
 import {makeProfile,loadProfile,saveProfile,eraseProfile,inventoryFrom,restoreInventory} from './storage.mjs';
 import {visibleChannels,channelNumber,normalized} from './channels.mjs';
+import {recordingKey,recordingTemplates,formatTime} from './guide.mjs';
 const $=id=>document.getElementById(id);
 let probe=null, controller=null, busy=false, band='', installEvent=null, operationEpoch=0;
-let stored=null, storageUnavailable=false, mainOnly=true, limit=18, view='probe';
+let stored=null, storageUnavailable=false, mainOnly=true, limit=18, view='probe', programLimit=20, guideNotice='', scheduleNotice='';
 const storageStatus=s=>$('storage-status').textContent=s;
 const sameIP=() => stored?.ip===$('ip').value.trim();
 const fmt={ 'tv:isdbt':'地上波','tv:isdbbs':'BS','tv:isdbcs':'CS'};
@@ -25,8 +26,9 @@ function setEnabled(){
  $('save').disabled=busy||storageUnavailable;$('erase').disabled=busy||storageUnavailable;
  $('use-cache').disabled=busy||!sameIP()||!stored?.inventory||!$('psk').value;
  $('export').disabled=!probe||busy;
+ $('guide-refresh').disabled=busy||!canPower();$('schedule-refresh').disabled=busy||!canPower();$('guide-file').disabled=busy||!probe;$('schedule-template').disabled=busy;
 }
-function invalidate(){operationEpoch++;probe=null;$('enable').checked=false;render();status('接続設定が変更されました。再度接続してください。');}
+function invalidate(){operationEpoch++;probe=null;guideNotice='';scheduleNotice='';$('enable').checked=false;render();status('接続設定が変更されました。再度接続してください。');}
 $('ip').addEventListener('input',invalidate);$('psk').addEventListener('input',invalidate);
 async function persist(report=null){
  if(storageUnavailable)return;
@@ -39,15 +41,16 @@ async function persist(report=null){
 }
 function show(which){
  if(view!==which)window.scrollTo(0,0);view=which;$('common-controls').hidden=which==='probe';
- for(const t of ['channel','remote','probe']){$('tab-'+t).setAttribute('aria-selected',String(t===which));$('panel-'+t).hidden=t!==which;}
+ for(const t of ['channel','guide','remote','probe']){$('tab-'+t).setAttribute('aria-selected',String(t===which));$('panel-'+t).hidden=t!==which;}
 }
-$('tab-channel').onclick=()=>show('channel');$('tab-remote').onclick=()=>show('remote');$('tab-probe').onclick=()=>show('probe');
+$('tab-guide').onclick=()=>show('guide');$('tab-channel').onclick=()=>show('channel');$('tab-remote').onclick=()=>show('remote');$('tab-probe').onclick=()=>show('probe');
 function log(r){
  const line=(r.ok?'OK ':'NG ')+r.service+'/'+(r.request?.method??r.key)+' '+(r.http_status??r.error??'')+' '+r.elapsed_ms+'ms'+(r.error_detail?'\n  '+r.error_detail:'');
  $('log').textContent=($('log').textContent==='まだ通信していません。'?'':$('log').textContent+'\n')+line;
 }
 async function connect(full){
  if(busy||!$('connect').reportValidity())return;
+ guideNotice='';scheduleNotice='';
  $('enable').checked=false;probe=null;controller=new AbortController();busy=true;band='';limit=18;$('channel-search').value='';$('log').textContent='';render();
  try{
    const c=new Bravia($('ip').value,$('psk').value,{signal:controller.signal,onRequest:log});
@@ -67,11 +70,11 @@ $('remember').onchange=async()=>{
 };
 $('erase').onclick=async()=>{
  if(busy||!confirm('この端末に保存したIP・PSK・放送局・アプリ・IRCC一覧を消去しますか？'))return;
- busy=true;setEnabled();try{await eraseProfile();stored=null;probe=null;$('ip').value='';$('psk').value='';$('remember').checked=false;$('enable').checked=false;status('保存データを消去しました。');storageStatus('保存されていません。');show('probe');}catch(e){storageStatus('消去できませんでした。'+e.message);}finally{busy=false;render();}
+ busy=true;setEnabled();try{await eraseProfile();stored=null;probe=null;guideNotice='';scheduleNotice='';$('ip').value='';$('psk').value='';$('remember').checked=false;$('enable').checked=false;status('保存データを消去しました。');storageStatus('保存されていません。');show('probe');}catch(e){storageStatus('消去できませんでした。'+e.message);}finally{busy=false;render();}
 };
 function useCache(){
  if(!sameIP()||!stored?.inventory||!$('psk').value)return false;
- try{const c=new Bravia($('ip').value,$('psk').value,{onRequest:log});const p=new Probe(c);if(!restoreInventory(p,stored.inventory))return false;probe=p;$('enable').checked=false;status('保存済み一覧を表示中（接続未確認）');show('channel');return true;}catch(e){status(e.message);return false;}
+ try{const c=new Bravia($('ip').value,$('psk').value,{onRequest:log});const p=new Probe(c);if(!restoreInventory(p,stored.inventory))return false;probe=p;guideNotice='';scheduleNotice='';$('enable').checked=false;status('保存済み一覧を表示中（接続未確認）');show('channel');return true;}catch(e){status(e.message);return false;}
 }
 $('use-cache').onclick=async()=>{if(busy||!useCache())return;busy=true;setEnabled();try{await persist();}finally{busy=false;render();}};
 $('connect').addEventListener('submit',e=>{e.preventDefault();connect(true);});
@@ -135,7 +138,69 @@ $('all-channels').onclick=()=>{mainOnly=false;limit=18;renderChannels();};
 $('channel-search').oninput=()=>{limit=18;renderChannels();};
 $('more-channels').onclick=()=>{limit+=18;renderChannels();};
 for(const b of document.querySelectorAll('[data-key]'))b.onclick=()=>operate(()=>probe.key(b.dataset.key),b.getAttribute('aria-label')??b.textContent.trim());
+function renderGuide(){
+ const p=probe, now=Date.now(), q=normalized($('guide-search').value).toLowerCase();
+ const rows=(p?.programs??[]).filter(x=>x.end>now&&(!q||normalized(x.station+' '+x.title).toLowerCase().includes(q)));
+ const list=$('programs');list.replaceChildren();
+ const templates=recordingTemplates(p?.reservations), select=$('schedule-template'), old=select.value;
+ select.replaceChildren();
+ for(const [i,t] of templates.entries()){const opt=document.createElement('option');opt.value=String(i);opt.textContent=t.type+' / '+(t.quality||'標準')+' / '+t.repeatType;select.append(opt);}
+ if([...select.options].some(x=>x.value===old))select.value=old;
+ $('schedule-options').hidden=!p?.recordingReady||!templates.length;
+ for(const x of rows.slice(0,programLimit)){
+   const card=document.createElement('article');card.className='program';
+   const info=document.createElement('p');info.className='hint';info.textContent=x.station+' · '+formatTime(x.start)+' – '+formatTime(x.end);
+   const title=document.createElement('h3');title.textContent=x.title;card.append(info,title);
+   const actions=document.createElement('div');actions.className='actions';
+   if(x.start<=now){const watch=button('視聴する',()=>operate(()=>p.tune(x.uri),x.station));actions.append(watch);}
+   else {
+     const rec=button('録画予約',()=>reserveProgram(x));rec.classList.add('reserve');
+     rec.dataset.unavailable=String(!p.recordingReady||!templates.length);actions.append(rec);
+   }
+   card.append(actions);list.append(card);
+ }
+ $('guide-more').hidden=rows.length<=programLimit;
+ $('guide-status').textContent=(guideNotice||'「TVから取得」で番組情報を取得します。全局・将来の番組は機種によって取得できません。')+' '+(rows.length?rows.length+'件表示対象':'');
+ const schedules=$('schedules');schedules.replaceChildren();
+ for(const x of p?.reservations??[]){
+   const card=document.createElement('article');card.className='program';
+   const title=document.createElement('h3');title.textContent=x.title||'名称なし';
+   const t=document.createElement('p');t.className='hint';const date=Date.parse(x.startDateTime);t.textContent=(x.channelName||'')+' '+(Number.isFinite(date)?formatTime(date):'日時不明')+' '+(x.recordingStatus||'');card.append(title,t);schedules.append(card);
+ }
+ $('schedule-status').textContent=scheduleNotice||'「取得・確認」で録画予約一覧と対応APIを確認します。';
+}
+$('guide-search').oninput=()=>{programLimit=20;renderGuide();setEnabled();};
+$('guide-more').onclick=()=>{programLimit+=20;renderGuide();setEnabled();};
+$('guide-refresh').onclick=async()=>{
+ if(busy||!canPower())return;
+ busy=true;setEnabled();status('番組情報を読み取り中');
+ try{const p=ensurePowerProbe();const r=await p.getGuide();programLimit=20;guideNotice=r.programs.length?'テレビから取得した番組のみ表示（全局・将来番組の保証なし）。':'テレビから番組情報を取得できませんでした。TV番組表、または番組表JSONを利用してください。';status(guideNotice);}
+ catch(e){guideNotice=e.message;status(e.message);}finally{busy=false;render();}
+};
+$('guide-file').onchange=async()=>{
+ if(busy||!probe)return;
+ const file=$('guide-file').files[0];if(!file)return;
+ busy=true;setEnabled();
+ try{if(file.size>10*1024*1024)throw Error('JSONは10MB以内にしてください。');const data=JSON.parse(await file.text());if(!Array.isArray(data))throw Error('番組データの配列が必要です。');const rows=probe.importGuide(data);programLimit=20;guideNotice=rows.length?'JSONから実際の放送局URIに一致する番組を読み込みました。':'放送局URIと日時が一致する有効な番組がありません。';}
+ catch(e){guideNotice=e.message;}finally{$('guide-file').value='';busy=false;render();}
+};
+$('schedule-refresh').onclick=async()=>{
+ if(busy||!canPower())return;
+ busy=true;setEnabled();status('録画予約を読み取り中');
+ try{const r=await ensurePowerProbe().getReservations();scheduleNotice=!r.complete?'予約一覧を完全に取得できませんでした。':!r.ready?'この機種の直接予約APIを確認できません。TV番組表を使用してください。':!r.templates.length?'単発録画予約の設定値が確認できません。テレビで単発予約を1件作成し、再取得してください。':'予約APIを確認しました。番組表から時間指定予約が可能です（実機動作未検証）。';status(scheduleNotice);}
+ catch(e){scheduleNotice=e.message;status(e.message);}finally{busy=false;render();}
+};
+async function reserveProgram(x){
+ if(busy||!probe||!$('enable').checked)return;
+ const t=recordingTemplates(probe.reservations)[Number($('schedule-template').value)];
+ if(!t||!probe.recordingReady||x.start<=Date.now())return;
+ if(!confirm(x.station+'\n'+x.title+'\n'+formatTime(x.start)+' – '+formatTime(x.end)+'\n単発・時間指定で録画予約しますか？ 放送時間変更には追従しません。'))return;
+ busy=true;setEnabled();status('予約重複を確認中');
+ try{const r=await probe.reserve(x,t);scheduleNotice=r.ok?'予約一覧で登録を確認しました。':'登録を確認できません。再送信せずテレビの予約一覧を確認してください。';status(scheduleNotice);}
+ catch(e){scheduleNotice=e.message;status(e.message);}finally{busy=false;render();}
+}
 function render(){
+ renderGuide();
  $('power-state').textContent=powerState();
  const r=probe?.r;const m=$('summary');m.replaceChildren();
  const cached=r?.mode==='cached_inventory', connected=r?.requests.some(x=>x.ok);
@@ -154,6 +219,8 @@ function render(){
  for(const b of document.querySelectorAll('[data-key]'))b.dataset.unavailable=String(!available(b.dataset.key));
  const kb=$('keys');kb.replaceChildren();
  for(const [label,name] of keys){const b=button(label,()=>operate(()=>probe.key(name),label));b.dataset.unavailable=String(!available(name));kb.append(b);}
+ const recKey=recordingKey(r?.ircc_codes);$('record-list').dataset.unavailable=String(!recKey);$('record-list').onclick=()=>operate(()=>probe.key(recKey),'録画リスト');
+ $('open-guide').dataset.unavailable=String(!available('GGuide'));$('open-guide').onclick=()=>operate(()=>probe.key('GGuide'),'TV番組表');
  const youtube=r?.applications.find(x=>x.title.toLowerCase()==='youtube');
  $('youtube').dataset.unavailable=String(!youtube);$('youtube').onclick=()=>operate(()=>probe.launch(youtube.uri),'YouTube');
  $('tv').dataset.unavailable=String(!available('Tv')&&!r?.channels['tv:isdbt']?.entries.length);

@@ -20,6 +20,7 @@
     </div>
     <div class="power-row"><button id="power-on" class="power-on" data-power disabled>⏻ ON</button><button id="power-off" class="power-off" data-power disabled>⏻ OFF</button><button id="power-check" class="secondary" disabled>状態確認</button></div>
     <div class="source-row"><button id="tv" data-operation disabled>▣ 地上波</button><button id="youtube" data-operation class="yt" disabled><span aria-hidden="true">▶</span> YouTube</button></div>
+    <div class="source-row shortcut-row"><button id="open-guide" class="secondary" data-operation disabled>▦ TV番組表</button><button id="record-list" class="secondary" data-operation disabled>● 録画リスト</button></div>
     <div class="volume-row"><button class="secondary" data-operation data-key="VolumeDown" aria-label="音量を下げる">− 音量</button><button class="secondary" data-operation data-key="Mute">消音</button><button class="secondary" data-operation data-key="VolumeUp" aria-label="音量を上げる">音量 ＋</button></div>
   </section>
   <section id="panel-channel" hidden>
@@ -29,6 +30,22 @@
       <input id="channel-search" type="search" aria-label="局名・チャンネル番号で検索" placeholder="局名・番号で検索" autocomplete="off">
       <div id="channels" class="channels"></div>
       <button id="more-channels" class="secondary wide" hidden>さらに表示</button>
+    </section>
+  </section>
+  <section id="panel-guide" hidden>
+    <section class="card">
+      <div class="section-head"><h2>番組表</h2><button id="guide-refresh" class="small">TVから取得</button></div>
+      <p id="guide-status" class="hint" role="status">テレビから番組情報を取得します。全局の将来番組は機種によって取得できません。</p>
+      <label for="guide-search">局名・番組名</label><input id="guide-search" type="search" placeholder="検索" autocomplete="off">
+      <div id="programs" class="programs"></div>
+      <button id="guide-more" class="secondary wide" hidden>さらに表示</button>
+      <details><summary>番組表データの読み込み（JSON）</summary><p class="hint">利用権限のある番組データを読み込めます。放送局URI・番組名・開始日時・秒数が必要です。時間指定予約は放送時間の変更に追従しません。</p><input id="guide-file" type="file" accept=".json,application/json" aria-label="番組表JSON" /></details>
+    </section>
+    <section class="card">
+      <div class="section-head"><h2>録画予約一覧</h2><button id="schedule-refresh" class="secondary small">取得・確認</button></div>
+      <p id="schedule-status" class="hint" role="status">録画予約用APIの対応状況を確認します。</p>
+      <div id="schedules" class="programs"></div>
+      <div id="schedule-options" hidden><label for="schedule-template">単発予約の設定（テレビの既存予約から選択）</label><select id="schedule-template"></select></div>
     </section>
   </section>
   <section id="panel-remote" hidden>
@@ -70,6 +87,7 @@
 </main>
 <nav aria-label="画面切替">
   <button id="tab-channel" aria-selected="false"><span aria-hidden="true">▦</span>選局</button>
+  <button id="tab-guide" aria-selected="false"><span aria-hidden="true">▤</span>番組表</button>
   <button id="tab-remote" aria-selected="false"><span aria-hidden="true">✥</span>リモコン</button>
   <button id="tab-probe" aria-selected="true"><span aria-hidden="true">⚙</span>設定</button>
 </nav>
