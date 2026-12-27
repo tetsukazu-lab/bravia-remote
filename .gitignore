@@ -1,0 +1,4 @@
+dist/
+node_modules/
+.env*
+bravia_api_*.json
