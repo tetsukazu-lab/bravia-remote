@@ -23,6 +23,12 @@ export function privateIP(ip) {
   const [a,b]=p.map(Number);
   return a===10||a===172&&b>=16&&b<=31||a===192&&b===168||a===169&&b===254;
 }
+export function primeUri(apps=[]){
+  const matches=apps.filter(a=>/^(?:(?:amazon|アマゾン)?(?:primevideo|プライムビデオ)|amazonvideo|amazonビデオ|amazoninstantvideo|アマゾンビデオ)$/i.test(a.title.normalize('NFKC').replace(/[\s・-]/g,'')) ||
+    /(?:^|[:/=])com\.amazon\.amazonvideo\.livingroom(?:[/?&#]|$)/i.test(a.uri));
+  const ids=uniq(matches.map(a=>a.uri).filter(Boolean));
+  return ids.length===1?ids[0]:null;
+}
 export class Bravia {
   #psk; #fetch; #seq=0;
   constructor(ip,psk,{timeout=4000,fetcher=globalThis.fetch.bind(globalThis),signal,onRequest=()=>{}}={}) {
@@ -58,6 +64,12 @@ export class Bravia {
     } finally {
       clearTimeout(timer); this.signal?.removeEventListener('abort',abort);
       item.elapsed_ms=Math.round(performance.now()-started);
+      if(meta.request?.method==='setTextForm'){
+        // A TV may echo user input even in an error response.
+        item.keyboardInactive=Number(item.response?.error?.[0])===7;
+        item.ok=item.ok&&item.response?.result?.[0]===0;
+        delete item.response;delete item.error_detail;
+      }
       this.requests.push(item); this.onRequest(item);
     }
     if(this.signal?.aborted) throw new DOMException('Cancelled','AbortError');
@@ -68,6 +80,14 @@ export class Bravia {
     if(service==='system'&&method==='setPowerStatus'&&(!Array.isArray(params)||params.length!==1||typeof params[0]?.status!=='boolean'))throw Error('電源状態はONまたはOFFで指定してください。');
     const p={method,params,id:++this.#seq}; if(version!==null)p.version=version;
     return this.exchange('/sony/'+service,JSON.stringify(p),{'Content-Type':'application/json'},{service,request:p,mutation:explicit});
+  }
+  async sendSearch(text,explicit=false){
+    if(!explicit||typeof text!=='string'||!text.trim()||text.length>120||/[\x00-\x1f]/.test(text))throw Error('検索語を1〜120文字で入力してください。');
+    const request={method:'setTextForm',version:'1.0',id:++this.#seq};
+    const call=await this.exchange('/sony/appControl',JSON.stringify({...request,params:[text]}),{'Content-Type':'application/json'},{service:'appControl',request,mutation:true});
+    if(call.keyboardInactive)throw Error('テレビの検索欄を選んでキーボードを開いてください。アプリ独自のキーボードには送れない場合があります。');
+    if(!call.ok)throw Error('文字送信を確認できません。テレビの検索欄をご確認ください。機種やアプリによっては非対応です。');
+    return call;
   }
   async ircc(key,code,explicit=false) {
     if(!explicit||!code||!/^[A-Za-z0-9+/=]+$/.test(code))throw Error('明示的な操作と取得済みIRCCコードが必要です。');
