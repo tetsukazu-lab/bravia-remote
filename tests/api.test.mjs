@@ -163,3 +163,28 @@ test('reservation discovery is read-only, conflict blocks write, accepted write 
  await assert.rejects(()=>p.reserve(program,template),/すでに/);
  assert.equal(calls.filter(x=>x.method==='addSchedule').length,1);
 });
+
+import {primeUri} from '../public/api.mjs';
+test('Prime Video matches known names and package, never ambiguous entries',()=>{
+  for(const title of ['Prime Video','Amazon ビデオ','Amazon Prime Video','プライム・ビデオ']){
+    assert.equal(primeUri([{title,uri:'app:tv'}]),'app:tv');
+  }
+  assert.equal(primeUri([{title:'Amazon',uri:'app:com.amazon.amazonvideo.livingroom/Main'}]),'app:com.amazon.amazonvideo.livingroom/Main');
+  assert.equal(primeUri([{title:'Amazon Music',uri:'music'}]),null);
+  assert.equal(primeUri(['a','b'].map(uri=>({title:'Prime Video',uri}))),null);
+});
+test('Japanese search requires explicit action, sends once and omits text from diagnostics',async()=>{
+  const query='アラバマ物語 第１話',calls=[],logs=[];
+  const c=new Bravia('192.168.1.2',PSK,{onRequest:r=>logs.push(r),fetcher:async(url,opt)=>{
+    assert.ok(url.endsWith('/sony/appControl'));
+    calls.push(JSON.parse(opt.body));
+    return Response.json(calls.length===1?{result:[0]}:{error:[7,query]});
+  }});
+  await assert.rejects(c.sendSearch(query));
+  await assert.rejects(c.sendSearch(' ',true));
+  assert.ok((await c.sendSearch(query,true)).ok);
+  assert.deepEqual(calls[0],{method:'setTextForm',version:'1.0',id:1,params:[query]});
+  await assert.rejects(c.sendSearch(query,true),/キーボード/);
+  assert.equal(calls.length,2);
+  assert.ok(!JSON.stringify([c.requests,logs]).includes(query));
+});

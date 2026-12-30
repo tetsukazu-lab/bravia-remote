@@ -19,7 +19,7 @@
       <label class="switch"><input type="checkbox" id="enable" disabled>操作を許可</label>
     </div>
     <div class="power-row"><button id="power-on" class="power-on" data-power disabled>⏻ ON</button><button id="power-off" class="power-off" data-power disabled>⏻ OFF</button><button id="power-check" class="secondary" disabled>状態確認</button></div>
-    <div class="source-row"><button id="tv" data-operation disabled>▣ 地上波</button><button id="youtube" data-operation class="yt" disabled><span aria-hidden="true">▶</span> YouTube</button></div>
+    <div class="source-row"><button id="tv" data-operation disabled>▣ 地上波</button><button id="youtube" data-operation class="yt" disabled><span aria-hidden="true">▶</span> YouTube</button><button id="prime" data-operation disabled>Prime Video</button></div>
     <div class="source-row shortcut-row"><button id="open-guide" class="secondary" data-operation disabled>▦ TV番組表</button><button id="record-list" class="secondary" data-operation disabled>● 録画リスト</button></div>
     <div class="volume-row"><button class="secondary" data-operation data-key="VolumeDown" aria-label="音量を下げる">− 音量</button><button class="secondary" data-operation data-key="Mute">消音</button><button class="secondary" data-operation data-key="VolumeUp" aria-label="音量を上げる">音量 ＋</button></div>
   </section>
@@ -59,6 +59,27 @@
         <button class="key-down" data-operation data-key="Down" aria-label="下">▼</button>
       </div>
       <div id="keys" class="keys"></div>
+    </section>
+    <section class="card">
+      <h2>動画の再生</h2>
+      <div class="transport">
+        <button data-operation data-key="Rewind">巻き戻し</button>
+        <button data-operation data-key="Play">▶ 再生</button>
+        <button data-operation data-key="Forward">早送り</button>
+        <button data-operation data-key="Prev">前へ</button>
+        <button data-operation data-key="Pause">一時停止</button>
+        <button data-operation data-key="Next">次へ</button>
+      </div>
+      <p class="hint" id="prime-help" hidden>Prime Videoが見つかりません。設定で一覧を再取得するか、下のアプリ一覧から選んでください。</p>
+    </section>
+    <section class="card">
+      <h2><label for="query">テレビの検索欄に入力</label></h2>
+      <p class="hint">テレビで検索欄を選び、キーボードを表示してください。アプリ独自の入力画面では使えない場合があります。</p>
+      <form id="text-form" autocomplete="off">
+        <input type="search" id="query" maxlength="120" required enterkeyhint="send" placeholder="作品名・出演者名など" />
+        <button id="send-text" data-operation disabled>文字を送信</button>
+      </form>
+      <p class="hint" id="text-result" role="status">検索の確定はテレビで行います。平文で送るため、パスワードは入力しないでください。</p>
     </section>
     <details class="card"><summary>その他のアプリ・IRCCキー</summary>
       <label for="apps">アプリ</label><div class="inline-field"><select id="apps"></select><button id="launch" data-operation disabled>起動</button></div>
